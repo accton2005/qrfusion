@@ -1,0 +1,6 @@
+{
+  "name": "QRFusion SaaS",
+  "description": "Next-generation AI-powered QR code builder, URL shortener, digital business cards, and smart landing page SaaS with advanced analytics and white-label capabilities.",
+  "requestFramePermissions": ["camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
