@@ -62,65 +62,18 @@ function verifyPassword(password: string, salt: string, hash: string): boolean {
   return verifyHash === hash;
 }
 
-// Mock database in-memory
-const dataStore = {
-  users: [] as UserDB[],
-  sessions: [] as Session[],
-  workspaces: [] as Workspace[],
-  members: [] as WorkspaceMember[],
-  qrCodes: [] as QRCodeItem[],
-  shortLinks: [] as ShortLink[],
-  landingPages: [] as LandingPage[],
-  bioLinks: [] as BioLink[],
-  analytics: [] as AnalyticsScan[],
-  apiKeys: [] as APIKey[],
-  assets: [] as AssetTracked[],
-  tickets: [] as EventTicket[]
-};
+import { 
+  inMemoryStore, 
+  initializeDatabase, 
+  syncAllToMysql, 
+  markDatabaseDirty, 
+  isDatabaseDirty, 
+  clearDatabaseDirty 
+} from "./src/db.js";
 
-// Seed the default secure user (Architect)
-const defaultUserPwdObj = hashPassword("Architect123!");
-dataStore.users.push({
-  id: "usr_j_elqelai",
-  name: "Software Architect",
-  email: "j.elqelai@gmail.com",
-  passwordHash: defaultUserPwdObj.hash,
-  salt: defaultUserPwdObj.salt,
-  createdAt: new Date().toISOString(),
-  avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80"
-});
+const dataStore = inMemoryStore;
 
-// Populate initial workspace and user data
 const DEFAULT_WORKSPACE_ID = "work_default";
-dataStore.workspaces.push({
-  id: DEFAULT_WORKSPACE_ID,
-  name: "Vogue Paris Agency",
-  slug: "vogue-paris-agency",
-  whiteLabel: {
-    customDomain: "qr.vogue.fr",
-    domainStatus: "active",
-    brandColor: "#851e1e",
-    companyName: "Vogue Paris Agency",
-    customSMTP: false
-  },
-  plan: "enterprise",
-  createdAt: new Date().toISOString()
-});
-
-dataStore.members.push(
-  { id: "mem_1", workspaceId: DEFAULT_WORKSPACE_ID, name: "Software Architect", email: "j.elqelai@gmail.com", role: "owner", avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80" },
-  { id: "mem_2", workspaceId: DEFAULT_WORKSPACE_ID, name: "Alex Mercer", email: "alex@qrfusion.co", role: "admin", avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=150&q=80" },
-  { id: "mem_3", workspaceId: DEFAULT_WORKSPACE_ID, name: "Mia Wong", email: "mia@qrfusion.co", role: "editor", avatar: "https://images.unsplash.com/photo-1438761681033-6461ffad8d80?auto=format&fit=crop&w=150&q=80" }
-);
-
-dataStore.apiKeys.push({
-  id: "key_1",
-  name: "Production API Key",
-  key: "qrf_live_83ba9c04df1a2e41",
-  workspaceId: DEFAULT_WORKSPACE_ID,
-  createdAt: new Date(Date.now() - 15 * 24 * 60 * 60 * 1000).toISOString(),
-  lastUsedAt: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString()
-});
 
 // Create beautiful initial data
 const initDummyData = () => {
@@ -402,11 +355,37 @@ const initDummyData = () => {
   }
 };
 
-initDummyData();
+// Only run default dummy data seeding if database is empty of analytics
+export const seedIfNeeded = () => {
+  if (dataStore.analytics.length === 0) {
+    console.log("Database is empty. Populating elegant dummy data...");
+    initDummyData();
+    markDatabaseDirty();
+  }
+};
 
 // Start Express setup
 const app = express();
 app.use(express.json());
+
+// Global Middleware to sync changes to MySQL Database on request finish
+app.use((req, res, next) => {
+  if (["POST", "PUT", "DELETE"].includes(req.method)) {
+    markDatabaseDirty();
+  }
+  
+  res.on("finish", async () => {
+    if (isDatabaseDirty()) {
+      clearDatabaseDirty();
+      try {
+        await syncAllToMysql();
+      } catch (err) {
+        console.error("Async MySQL synchronization failed:", err);
+      }
+    }
+  });
+  next();
+});
 
 // Helper function to log a real scan action
 const recordScan = (params: { qrId?: string; shortLinkId?: string; landingPageId?: string; bioLinkId?: string }, req: express.Request) => {
@@ -455,6 +434,7 @@ const recordScan = (params: { qrId?: string; shortLinkId?: string; landingPageId
   };
 
   dataStore.analytics.push(scan);
+  markDatabaseDirty();
 
   // Increment local click metrics
   if (params.qrId) {
@@ -1826,6 +1806,18 @@ app.post("/api/ai/assistant", async (req, res) => {
 // Start Express server + Vite Integration
 async function startServer() {
   const PORT = 3000;
+
+  // Connect and initialize database (MySQL with memory fallback)
+  await initializeDatabase();
+
+  // Seed default analytics & mock records if the database is empty
+  seedIfNeeded();
+
+  // If seeded on boot, sync the seed records to MySQL database immediately
+  if (isDatabaseDirty()) {
+    clearDatabaseDirty();
+    await syncAllToMysql();
+  }
 
   // Mount Vite development server middleware
   if (process.env.NODE_ENV !== "production") {
